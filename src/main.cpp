@@ -1,5 +1,5 @@
 /*
- * 1337 Cutter, Merger and Compressor
+ * 1337CMC - by 1337Games
  * Cross-platform Dear ImGui (GLFW + OpenGL3) application for Windows, Linux, and macOS.
  */
 #include <algorithm>
@@ -32,7 +32,7 @@
 #include "i18n.h"
 #include "platform.h"
 
-static const char *APP_TITLE = "1337 Cutter, Merger and Compressor";
+static const char *APP_TITLE = "1337CMC";
 static const int MAX_CLIPS = 64;
 
 enum { ST_WAIT = 0, ST_WORK = 1, ST_OK = 2, ST_OPT = 3, ST_ERR = 4 };
@@ -1065,10 +1065,12 @@ static void render_ui() {
     ImGui::Dummy(ImVec2(0, 4));
     /* ===== Mode Tab Bar ===== */
     {
+        ImGui::PushID("tab_bar");
         ImGui::BeginDisabled(busy);
         const char *tabNames[3] = { TR(S_TAB_COMP), TR(S_TAB_CUT), TR(S_TAB_MERGE) };
         for (int t = 0; t < 3; t++) {
             if (t > 0) ImGui::SameLine();
+            ImGui::PushID(t);
             bool act = (g_tab == t);
             ImGui::PushStyleColor(ImGuiCol_Button,        act ? ImVec4(0.11f, 0.13f, 0.16f, 1.0f) : ImVec4(0.08f, 0.09f, 0.11f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.14f, 0.16f, 0.20f, 1.0f));
@@ -1088,8 +1090,10 @@ static void render_ui() {
                     ImVec2(b0.x + 12, b0.y + 29), ImVec2(b0.x + 130, b0.y + 32), IM_COL32(0, 168, 132, 255));
             }
             ImGui::PopStyleColor(4);
+            ImGui::PopID();
         }
         ImGui::EndDisabled();
+        ImGui::PopID();
     }
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, 2));
@@ -1099,6 +1103,7 @@ static void render_ui() {
     if (bodyH < 200.0f) bodyH = 200.0f;
 
     /* ==================== TAB 0: COMPRESS ==================== */
+    ImGui::PushID(g_tab == 0 ? "tab_compress" : (g_tab == 1 ? "tab_clips" : "tab_merge"));
     if (g_tab == 0) {
         ImGui::BeginDisabled(busy);
         if (ImGui::Button(TR(S_BTN_ADD_FILES))) {
@@ -1460,7 +1465,10 @@ static void render_ui() {
         ImGui::EndDisabled();
     }
 
+    ImGui::PopID();
+
     /* ==================== Shared Progress + Status + Action Footer ==================== */
+    ImGui::PushID("shared_footer");
     ImGui::Dummy(ImVec2(0, 2));
     {
         std::lock_guard<std::mutex> lk(g_mtx);
@@ -1497,6 +1505,7 @@ static void render_ui() {
         else start_merge();
     }
     ImGui::EndDisabled();
+    ImGui::PopID();
 
     /* ===== Crop Area Modal (Tab 0) ===== */
     if (g_crop_open) { ImGui::OpenPopup("##CropModal"); g_crop_open = false; }

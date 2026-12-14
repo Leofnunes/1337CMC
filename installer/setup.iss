@@ -1,10 +1,15 @@
-; Inno Setup 6 Script - 1337 Cutter, Merger and Compressor
-; Build with: ISCC.exe installer\setup.iss
+; Inno Setup 6 Script - 1337CMC (by 1337Games)
+; Build with: ISCC.exe /DDistDir="..." /DOutDir="..." installer\setup.iss
 
-#define AppName "1337 Cutter, Merger and Compressor"
+#define AppName "1337CMC"
 #define AppVersion "1.0.0"
-#define AppExe "1337-Cutter-Merger-Compressor.exe"
-#define DistDir "..\..\dist\1337 Cutter, Merger and Compressor"
+#define AppExe "1337CMC.exe"
+#ifndef DistDir
+  #define DistDir "..\dist\1337CMC"
+#endif
+#ifndef OutDir
+  #define OutDir "..\releases"
+#endif
 
 [Setup]
 AppId={{D9C41337-8B4A-4D7E-A912-1337C0394E01}
@@ -16,8 +21,8 @@ DefaultGroupName={#AppName}
 AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=..\..\releases
-OutputBaseFilename=1337_Cutter_Merger_Compressor_Setup_v{#AppVersion}
+OutputDir={#OutDir}
+OutputBaseFilename=1337CMC_Setup_v{#AppVersion}
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/ultra64

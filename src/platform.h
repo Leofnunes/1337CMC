@@ -447,7 +447,7 @@ static int plat_load_lang() {
     int lg = plat_detect_lang();
 #ifdef _WIN32
     HKEY hk;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\1337CMC", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\1337Games\\1337CMC", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
         DWORD v = 0, sz = sizeof v, tp = 0;
         if (RegQueryValueExW(hk, L"Lang", nullptr, &tp, (LPBYTE)&v, &sz) == ERROR_SUCCESS && tp == REG_DWORD && v < NUM_LANGS)
             lg = (int)v;
@@ -467,7 +467,7 @@ static int plat_load_lang() {
 static void plat_save_lang(int lg) {
 #ifdef _WIN32
     HKEY hk;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\1337CMC", 0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\1337Games\\1337CMC", 0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
         DWORD v = (DWORD)lg;
         RegSetValueExW(hk, L"Lang", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
         RegCloseKey(hk);

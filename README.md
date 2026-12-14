@@ -1,4 +1,5 @@
-1337 Cutter, Merger and Compressor
+1337CMC
+by 1337Games
 
 Free and lightweight desktop software for compressing images and videos, cutting videos into multiple clips, cropping video and image areas, and merging different videos into a single file.
 

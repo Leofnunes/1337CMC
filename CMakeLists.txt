@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(1337CutterMergerCompressor LANGUAGES C CXX)
+project(1337CMC LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,11 +48,11 @@ if(WIN32)
     enable_language(RC)
     list(APPEND APP_SOURCES assets/gui.rc)
     add_executable(cmc WIN32 ${APP_SOURCES})
-    set_target_properties(cmc PROPERTIES OUTPUT_NAME "1337-Cutter-Merger-Compressor")
+    set_target_properties(cmc PROPERTIES OUTPUT_NAME "1337CMC")
     target_include_directories(cmc PRIVATE assets)
 else()
     add_executable(cmc ${APP_SOURCES})
-    set_target_properties(cmc PROPERTIES OUTPUT_NAME "1337-cutter-merger-compressor")
+    set_target_properties(cmc PROPERTIES OUTPUT_NAME "1337cmc")
 endif()
 
 target_include_directories(cmc PRIVATE

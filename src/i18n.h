@@ -1,5 +1,5 @@
 /*
- * i18n.h - UTF-8 multi-language strings for 1337 Cutter, Merger and Compressor
+ * i18n.h - UTF-8 multi-language strings for 1337CMC (by 1337Games)
  * Supported languages: PT, EN, ES, IT, FR, DE, JA
  */
 #ifndef CMC_I18N_H
@@ -270,7 +270,7 @@ static const char *STRINGS[NUM_LANGS][S_COUNT] = {
     {
         "Compresión, clips y recorte de vídeos.",
         "Comprimir", "Crear Clips", "Unir Vídeos",
-        "+ Añadir archivos", "+ Añadir carpeta", "Recortar área...", "Quitar", "Limpar",
+        "+ Añadir archivos", "+ Añadir carpeta", "Recortar área...", "Quitar", "Limpiar",
         "Examinar...", "Guardar como...", "Comprimir", "Exportar clips", "Unir vídeos",
         "Cancelar", "Abrir vídeo / imagen...", "Limpiar recorte", "Inicio  [", "Fin  ]  +Clip",
         "+ Añadir vídeos", "Subir", "Bajar", "Aplicar",
