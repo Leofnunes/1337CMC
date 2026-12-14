@@ -1,0 +1,9 @@
+build/
+dist/
+releases/
+min_ffmpeg/
+*.exe
+*.o
+*.zip
+*.7z
+*.rar
