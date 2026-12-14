@@ -1,7 +1,7 @@
 Third-Party Software Notices
 ============================
 
-Release builds of 1337 Cutter, Merger and Compressor bundle standalone
+Release builds of 1337CMC bundle standalone
 command-line binaries of FFmpeg (ffmpeg.exe and ffprobe.exe), invoked as
 separate processes.
 
