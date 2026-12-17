@@ -1,52 +1,45 @@
-name: Build Multi-Platform Releases
+name: Build Linux AppImage
 
 on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the AppImage automatically (optional)"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
-  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure & Build (MinGW)
-        shell: pwsh
-        run: |
-          cmake -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-binary
-          path: "build/1337CMC.exe"
-
   build-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install dependencies
+
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-      - name: Configure & Build
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j$(nproc)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-binary
-          path: build/1337cmc
+          sudo apt-get install -y build-essential cmake pkg-config nasm autoconf automake libtool zlib1g-dev \
+            libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
-  build-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Configure & Build
+      - name: Build AppImage
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j$(sysctl -n hw.ncpu)
+          sed 's/\r$//' scripts/build_linux_appimage.sh > /tmp/build_linux.sh
+          chmod +x /tmp/build_linux.sh
+          /tmp/build_linux.sh "$PWD/out_linux" "$PWD"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-binary
-          path: build/1337cmc
+          name: 1337CMC_Linux_x86_64
+          path: out_linux/*
+
+      - name: Upload to GitHub Release (if tag provided)
+        if: ${{ inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+        run: gh release upload "$TAG" out_linux/*.AppImage --clobber

@@ -3,7 +3,7 @@ by 1337Games
 
 Free and lightweight desktop software for compressing images and videos, cutting videos into multiple clips, cropping video and image areas, and merging different videos into a single file.
 
-Built with C++ and Dear ImGui (GLFW + OpenGL3) for Windows, Linux, and macOS, powered by a minimal static FFmpeg build with no external runtime dependencies.
+Built with C++ and Dear ImGui (GLFW + OpenGL3) for Windows and Linux, powered by a minimal static FFmpeg build with no external runtime dependencies.
 
 Features
 
@@ -40,9 +40,11 @@ Requires CMake, a C++17 compiler, and OpenGL development libraries. GLFW and Dea
 Windows (MinGW-w64):
 Run scripts/build_windows.bat
 
-Linux and macOS:
+Linux:
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
+
+Or build the self-contained AppImage directly with scripts/build_linux_appimage.sh.
 
 Place ffmpeg and ffprobe in the same folder as the compiled executable (or in PATH). A script to compile a minimal static Windows FFmpeg build is included in scripts/build_min_ffmpeg.sh.
 
