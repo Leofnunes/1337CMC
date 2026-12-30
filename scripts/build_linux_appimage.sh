@@ -3,6 +3,7 @@ set -euo pipefail
 
 OUT_DIR="${1:-$PWD/releases}"
 REPO_DIR="${2:-$(cd "$(dirname "$0")/.." && pwd)}"
+VERSION="${3:-1.1.0}"
 WORK="/tmp/c1337_linux_pkg"
 JOBS="$(nproc)"
 
@@ -51,19 +52,19 @@ chmod +x "$WORK/AppDir/AppRun"
 cp "$WORK/build/1337cmc" "$WORK/ff_linux/ffmpeg" "$WORK/ff_linux/ffprobe" "$WORK/1337CMC/"
 cp "$WORK/ff_linux/COPYING.GPLv3" "$WORK/1337CMC/FFMPEG_LICENSE.txt"
 cp "$REPO_DIR/README.md" "$WORK/1337CMC/"
-tar -czf "$OUT_DIR/1337CMC_Linux_x86_64_v1.0.0.tar.gz" -C "$WORK" 1337CMC
+tar -czf "$OUT_DIR/1337CMC_Linux_x86_64_v${VERSION}.tar.gz" -C "$WORK" 1337CMC
 
 echo "=== [4/4] Packaging AppImage ==="
 if [ ! -x "$WORK/appimagetool" ]; then
     curl -fsSL -o "$WORK/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
     chmod +x "$WORK/appimagetool"
 fi
-ARCH=x86_64 "$WORK/appimagetool" --appimage-extract-and-run "$WORK/AppDir" "$OUT_DIR/1337CMC_Linux_x86_64_v1.0.0.AppImage"
-chmod +x "$OUT_DIR/1337CMC_Linux_x86_64_v1.0.0.AppImage"
+ARCH=x86_64 "$WORK/appimagetool" --appimage-extract-and-run "$WORK/AppDir" "$OUT_DIR/1337CMC_Linux_x86_64_v${VERSION}.AppImage"
+chmod +x "$OUT_DIR/1337CMC_Linux_x86_64_v${VERSION}.AppImage"
 
 echo "=== VERIFYING BINARIES ==="
 "$WORK/ff_linux/ffmpeg" -version | head -n 1
 "$WORK/ff_linux/ffprobe" -version | head -n 1
 ldd "$WORK/ff_linux/ffmpeg" || true
-ls -lh "$OUT_DIR/1337CMC_Linux_x86_64_v1.0.0.AppImage" "$OUT_DIR/1337CMC_Linux_x86_64_v1.0.0.tar.gz"
+ls -lh "$OUT_DIR/1337CMC_Linux_x86_64_v${VERSION}.AppImage" "$OUT_DIR/1337CMC_Linux_x86_64_v${VERSION}.tar.gz"
 echo "DONE_LINUX_RELEASE"

@@ -2,7 +2,7 @@
 ; Build with: ISCC.exe /DDistDir="..." /DOutDir="..." installer\setup.iss
 
 #define AppName "1337CMC"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define AppExe "1337CMC.exe"
 #ifndef DistDir
   #define DistDir "..\dist\1337CMC"

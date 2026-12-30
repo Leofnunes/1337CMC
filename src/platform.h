@@ -289,6 +289,112 @@ static std::string plat_capture_args(const std::vector<std::string> &args) {
 #endif
 }
 
+/* Streaming stdout pipe process (used for real-time video/audio playback) */
+struct PlatPipe {
+#ifdef _WIN32
+    std::atomic<HANDLE> hProc{nullptr};
+    HANDLE hRead = nullptr;
+#else
+    std::atomic<pid_t> pid{0};
+    int fd = -1;
+#endif
+
+    bool open(const std::vector<std::string> &args) {
+        if (args.empty()) return false;
+#ifdef _WIN32
+        std::wstring cmd;
+        for (size_t i = 0; i < args.size(); i++) {
+            if (i) cmd.push_back(L' ');
+            cmd += quote_win_arg(args[i]);
+        }
+        std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+        buf.push_back(0);
+        SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
+        HANDLE rd = nullptr, wr = nullptr;
+        if (!CreatePipe(&rd, &wr, &sa, 1024 * 1024)) return false;
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        STARTUPINFOW si = {sizeof si};
+        PROCESS_INFORMATION pi = {};
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        si.hStdOutput = wr;
+        si.hStdError = nul != INVALID_HANDLE_VALUE ? nul : wr;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        BOOL ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        CloseHandle(wr);
+        if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+        if (!ok) { CloseHandle(rd); return false; }
+        CloseHandle(pi.hThread);
+        hRead = rd;
+        hProc.store(pi.hProcess);
+        return true;
+#else
+        int pfd[2];
+        if (pipe(pfd) != 0) return false;
+        pid_t p = fork();
+        if (p < 0) { close(pfd[0]); close(pfd[1]); return false; }
+        if (p == 0) {
+            close(pfd[0]);
+            dup2(pfd[1], STDOUT_FILENO);
+            close(pfd[1]);
+            if (!freopen("/dev/null", "r", stdin)) {}
+            if (!freopen("/dev/null", "w", stderr)) {}
+            std::vector<char *> argv;
+            for (const auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+            argv.push_back(nullptr);
+            execvp(argv[0], argv.data());
+            _exit(127);
+        }
+        close(pfd[1]);
+        fd = pfd[0];
+        pid.store(p);
+        return true;
+#endif
+    }
+
+    size_t read_exact(void *dst, size_t total) {
+        unsigned char *out = (unsigned char *)dst;
+        size_t gotTotal = 0;
+        while (gotTotal < total) {
+#ifdef _WIN32
+            if (!hRead) break;
+            DWORD n = 0;
+            if (!ReadFile(hRead, out + gotTotal, (DWORD)(total - gotTotal), &n, nullptr) || n == 0) break;
+            gotTotal += (size_t)n;
+#else
+            if (fd < 0) break;
+            ssize_t n = read(fd, out + gotTotal, total - gotTotal);
+            if (n <= 0) break;
+            gotTotal += (size_t)n;
+#endif
+        }
+        return gotTotal;
+    }
+
+    void terminate() {
+#ifdef _WIN32
+        HANDLE h = hProc.load();
+        if (h) TerminateProcess(h, 1);
+#else
+        pid_t p = pid.load();
+        if (p > 0) kill(p, SIGKILL);
+#endif
+    }
+
+    void close_handles() {
+#ifdef _WIN32
+        if (hRead) { CloseHandle(hRead); hRead = nullptr; }
+        HANDLE h = hProc.exchange(nullptr);
+        if (h) { WaitForSingleObject(h, 1500); CloseHandle(h); }
+#else
+        if (fd >= 0) { close(fd); fd = -1; }
+        pid_t p = pid.exchange(0);
+        if (p > 0) { int st = 0; waitpid(p, &st, 0); }
+#endif
+    }
+};
+
 /* Dark titlebar on Windows 10/11 */
 static void plat_apply_dark_titlebar(GLFWwindow *win) {
 #ifdef _WIN32

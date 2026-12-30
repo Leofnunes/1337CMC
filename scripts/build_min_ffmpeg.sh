@@ -102,10 +102,10 @@ make distclean >/dev/null 2>&1 || true
     --disable-everything \
     --enable-protocol=file,pipe \
     --enable-demuxer=mov,matroska,avi,asf,flv,mpegts,mpegps,ogg,concat,image2,image2pipe,jpeg_pipe,png_pipe,bmp_pipe,webp_pipe,tiff_pipe,gif \
-    --enable-muxer=mp4,mov,image2,mjpeg \
+    --enable-muxer=mp4,mov,image2,mjpeg,rawvideo,pcm_s16le \
     --enable-parser=h264,hevc,vp8,vp9,mpeg4video,mjpeg,png,bmp,webp,aac,mpegaudio,opus,vorbis,ac3,flac \
     --enable-decoder=h264,hevc,mpeg4,vp8,vp9,msmpeg4v3,wmv1,wmv2,wmv3,vc1,flv,h263,mjpeg,theora,mpeg2video,rawvideo,prores,png,bmp,webp,tiff,gif,aac,mp3,mp3float,opus,vorbis,ac3,eac3,flac,alac,wmav1,wmav2,amrnb,amrwb,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_u8,pcm_f32le,pcm_mulaw,pcm_alaw,adpcm_ima_qt,adpcm_ms \
-    --enable-encoder=libx264,aac,mjpeg,bmp \
+    --enable-encoder=libx264,aac,mjpeg,bmp,rawvideo,pcm_s16le \
     --enable-filter=scale,crop,pad,setsar,fps,format,aformat,null,anull,anullsrc,atrim,split,overlay,drawbox,concat,aresample,setpts,asetpts,zscale,tonemap,transpose,hflip,vflip,copy,acopy \
     --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,null
 

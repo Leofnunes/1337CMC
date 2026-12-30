@@ -16,3 +16,9 @@ binaries of FFmpeg (ffmpeg.exe and ffprobe.exe), invoked as separate processes.
 
 4. zlib 1.3.1 (https://zlib.net/)
    Statically linked into ffmpeg.exe; licensed under the zlib License.
+
+5. miniaudio (https://miniaud.io/)
+   Single-header audio playback library; licensed under MIT-0 / Public Domain.
+
+6. stb_image (https://github.com/nothings/stb)
+   Single-header image loader; licensed under MIT / Public Domain.

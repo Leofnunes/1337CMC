@@ -17,6 +17,7 @@ Supports optional visual area cropping.
 
 Create Clips:
 Visual multi-clip editor inspired by VidCutter.
+Includes real-time video and audio playback (Play/Pause with Spacebar and Mute toggle) so you can watch and mark clip start and end points live.
 Mark multiple start and end segments on the timeline, reorder or remove clips, jump directly to any segment, and optionally draw a crop area over the frame.
 Export clips joined into one video or saved as separate files, with an optional fast cut mode (stream copy without re-encoding).
 

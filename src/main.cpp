@@ -4,7 +4,9 @@
  */
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,6 +32,15 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
+
+#define MA_NO_DECODING
+#define MA_NO_ENCODING
+#define MA_NO_GENERATION
+#define MA_NO_RESOURCE_MANAGER
+#define MA_NO_NODE_GRAPH
+#define MA_NO_ENGINE
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
 
 #include "i18n.h"
 #include "platform.h"
@@ -79,9 +90,26 @@ struct MergeItem {
 struct PreviewTex {
     GLuint id = 0;
     int w = 0, h = 0;
+    GLenum fmt = GL_RGBA;
     void clear() {
         if (id) { glDeleteTextures(1, &id); id = 0; }
         w = h = 0;
+    }
+    void upload_rgb24(const unsigned char *rgb, int iw, int ih) {
+        if (!rgb || iw <= 0 || ih <= 0) return;
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        if (!id || w != iw || h != ih || fmt != GL_RGB) {
+            clear();
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, iw, ih, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+            w = iw; h = ih; fmt = GL_RGB;
+        } else {
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, iw, ih, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        }
     }
     bool load_file(const std::string &path) {
         int iw = 0, ih = 0, comp = 0;
@@ -101,7 +129,7 @@ struct PreviewTex {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, iw, ih, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
         stbi_image_free(data);
-        w = iw; h = ih;
+        w = iw; h = ih; fmt = GL_RGBA;
         return true;
     }
 };
@@ -140,7 +168,7 @@ static ImVec2 g_crop_anchor = {};
 /* Tab 1: Create Clips (Cutter) */
 static struct {
     std::string path;
-    bool loaded = false, isVideo = false, hasCrop = false, fastCopy = false;
+    bool loaded = false, isVideo = false, hasAudio = false, hasCrop = false, fastCopy = false;
     int splitMode = 0, level = DEFAULT_LEVEL;
     char outdir[512] = "";
     double dur = 0, pos = 0;
@@ -155,6 +183,229 @@ static struct {
     bool pendingSeekLoad = false;
     double seekChangedAt = 0;
 } K;
+
+/* Real-time Video + Audio Playback Engine for Tab 1 */
+struct VideoPlayer {
+    static constexpr int SR = 48000;
+    static constexpr int CH = 2;
+    static constexpr size_t RING_SAMPLES = SR * CH * 2; /* 2 seconds stereo */
+
+    std::atomic<bool> playing{false};
+    std::atomic<bool> stopReq{false};
+    std::atomic<bool> ended{false};
+    std::atomic<bool> muted{false};
+    std::atomic<bool> audioEof{false};
+    std::atomic<uint64_t> audioFramesPlayed{0};
+    bool audioActive = false;
+
+    ma_device audioDev = {};
+    bool audioDevInit = false;
+    std::mutex aMtx;
+    std::vector<int16_t> aRing;
+    size_t aRead = 0, aWrite = 0, aCount = 0;
+
+    std::mutex vMtx;
+    std::vector<unsigned char> vFrame;
+    int vw = 0, vh = 0;
+    bool vReady = false;
+    double curPos = 0;
+
+    PlatPipe vPipe, aPipe;
+    std::thread vThread, aThread;
+
+    static void audio_cb(ma_device *dev, void *pOut, const void *, ma_uint32 frameCount) {
+        auto *self = (VideoPlayer *)dev->pUserData;
+        int16_t *out = (int16_t *)pOut;
+        size_t need = (size_t)frameCount * CH;
+        size_t got = 0;
+        {
+            std::lock_guard<std::mutex> lk(self->aMtx);
+            got = std::min(need, self->aCount);
+            for (size_t i = 0; i < got; i++) {
+                out[i] = self->aRing[self->aRead];
+                self->aRead = (self->aRead + 1) % RING_SAMPLES;
+            }
+            self->aCount -= got;
+        }
+        if (got < need) std::memset(out + got, 0, (need - got) * sizeof(int16_t));
+        if (self->muted.load()) std::memset(out, 0, need * sizeof(int16_t));
+        if (got > 0) self->audioFramesPlayed.fetch_add(got / CH);
+    }
+
+    void stop() {
+        if (!playing.load() && !vThread.joinable() && !aThread.joinable() && !audioDevInit) return;
+        stopReq.store(true);
+        vPipe.terminate();
+        aPipe.terminate();
+        if (audioDevInit) {
+            ma_device_stop(&audioDev);
+            ma_device_uninit(&audioDev);
+            audioDevInit = false;
+        }
+        if (vThread.joinable()) vThread.join();
+        if (aThread.joinable()) aThread.join();
+        vPipe.close_handles();
+        aPipe.close_handles();
+        audioActive = false;
+        playing.store(false);
+        ended.store(false);
+    }
+
+    void start(const std::string &path, double startPos, double dur, int refW, int refH, bool hasAudio) {
+        stop();
+        if (!g_has_ffmpeg || path.empty()) return;
+        if (startPos >= dur - 0.15) startPos = 0.0;
+
+        /* Fit preview resolution within 640x360 keeping aspect ratio (even dims) */
+        int sw = refW > 0 ? refW : 640, sh = refH > 0 ? refH : 360;
+        double sc = std::min(640.0 / sw, 360.0 / sh);
+        if (sc > 1.0) sc = 1.0;
+        vw = std::max(64, ((int)(sw * sc) / 2) * 2);
+        vh = std::max(64, ((int)(sh * sc) / 2) * 2);
+
+        stopReq.store(false);
+        ended.store(false);
+        audioEof.store(false);
+        audioFramesPlayed.store(0);
+        curPos = startPos;
+        vReady = false;
+        vFrame.assign((size_t)vw * vh * 3, 0);
+
+        audioActive = false;
+        if (hasAudio) {
+            aRing.assign(RING_SAMPLES, 0);
+            aRead = aWrite = aCount = 0;
+            char ssBuf[32]; std::snprintf(ssBuf, sizeof ssBuf, "%.3f", startPos);
+            if (aPipe.open({g_ffmpeg, "-hide_banner", "-loglevel", "error",
+                            "-ss", ssBuf, "-i", path, "-vn",
+                            "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1"})) {
+                ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+                cfg.playback.format = ma_format_s16;
+                cfg.playback.channels = CH;
+                cfg.sampleRate = SR;
+                cfg.dataCallback = audio_cb;
+                cfg.pUserData = this;
+                if (ma_device_init(nullptr, &cfg, &audioDev) == MA_SUCCESS) {
+                    audioDevInit = true;
+                    if (ma_device_start(&audioDev) == MA_SUCCESS) {
+                        audioActive = true;
+                        aThread = std::thread([this]() {
+                            int16_t chunk[2048];
+                            while (!stopReq.load()) {
+                                {
+                                    std::lock_guard<std::mutex> lk(aMtx);
+                                    if (aCount > RING_SAMPLES * 3 / 4) {
+                                        /* wait for audio buffer to drain */
+                                        goto wait_a;
+                                    }
+                                }
+                                {
+                                    size_t n = aPipe.read_exact(chunk, sizeof chunk);
+                                    if (n < 4) break;
+                                    size_t ns = n / sizeof(int16_t);
+                                    std::lock_guard<std::mutex> lk(aMtx);
+                                    size_t space = RING_SAMPLES - aCount;
+                                    size_t put = std::min(ns, space);
+                                    for (size_t i = 0; i < put; i++) {
+                                        aRing[aWrite] = chunk[i];
+                                        aWrite = (aWrite + 1) % RING_SAMPLES;
+                                    }
+                                    aCount += put;
+                                    if (n < sizeof chunk) break;
+                                    continue;
+                                }
+                            wait_a:
+                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            }
+                            audioEof.store(true);
+                        });
+                    } else {
+                        ma_device_uninit(&audioDev);
+                        audioDevInit = false;
+                        aPipe.terminate();
+                        aPipe.close_handles();
+                    }
+                } else {
+                    aPipe.terminate();
+                    aPipe.close_handles();
+                }
+            }
+        }
+
+        char ssBuf[32], vfBuf[256];
+        std::snprintf(ssBuf, sizeof ssBuf, "%.3f", startPos);
+        std::snprintf(vfBuf, sizeof vfBuf,
+            "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black,fps=30",
+            vw, vh, vw, vh);
+        if (!vPipe.open({g_ffmpeg, "-hide_banner", "-loglevel", "error",
+                         "-ss", ssBuf, "-i", path, "-an",
+                         "-vf", vfBuf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"})) {
+            stop();
+            return;
+        }
+
+        playing.store(true);
+        bool useAudioClock = audioActive;
+        int fW = vw, fH = vh;
+        vThread = std::thread([this, startPos, dur, fW, fH, useAudioClock]() {
+            const size_t frameBytes = (size_t)fW * fH * 3;
+            std::vector<unsigned char> tmp(frameBytes);
+            auto t0 = std::chrono::steady_clock::now();
+            bool clockStarted = false;
+            uint64_t frameIdx = 0;
+
+            while (!stopReq.load()) {
+                size_t got = vPipe.read_exact(tmp.data(), frameBytes);
+                if (got < frameBytes) break;
+                if (!clockStarted) { t0 = std::chrono::steady_clock::now(); clockStarted = true; }
+
+                double target = (double)frameIdx / 30.0;
+                while (!stopReq.load()) {
+                    double elapsed = 0.0;
+                    auto now = std::chrono::steady_clock::now();
+                    uint64_t af = audioFramesPlayed.load();
+                    if (useAudioClock && af > 0 && !audioEof.load()) {
+                        elapsed = (double)af / (double)SR;
+                        t0 = now - std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                       std::chrono::duration<double>(elapsed));
+                    } else {
+                        elapsed = std::chrono::duration<double>(now - t0).count();
+                    }
+                    double diff = target - elapsed;
+                    if (diff <= 0.004) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(diff > 0.015 ? 8 : 3));
+                }
+                if (stopReq.load()) break;
+                {
+                    std::lock_guard<std::mutex> lk(vMtx);
+                    std::swap(vFrame, tmp);
+                    vReady = true;
+                    curPos = std::min(dur, startPos + target);
+                }
+                frameIdx++;
+            }
+            if (!stopReq.load()) ended.store(true);
+        });
+    }
+
+    void poll_frame(PreviewTex &tex, double &outPos) {
+        if (!playing.load()) return;
+        std::vector<unsigned char> upload;
+        int uw = 0, uh = 0;
+        {
+            std::lock_guard<std::mutex> lk(vMtx);
+            if (vReady) {
+                upload = vFrame;
+                uw = vw; uh = vh;
+                outPos = curPos;
+                vReady = false;
+            }
+        }
+        if (!upload.empty()) tex.upload_rgb24(upload.data(), uw, uh);
+        if (ended.load()) stop();
+    }
+};
+static VideoPlayer P;
 
 /* Tab 2: Merge */
 static std::vector<MergeItem> g_merge_items;
@@ -400,13 +651,15 @@ static void add_merge_file(const std::string &path) {
 static void open_cutter_file(const std::string &path) {
     bool isV = is_vid_ext(path), isI = is_img_ext(path);
     if (!isV && !isI) return;
+    P.stop();
     double dur = 0;
+    int ach = -1;
     if (isV) {
-        probe_media(path, &dur, nullptr, nullptr, nullptr, nullptr);
+        probe_media(path, &dur, nullptr, nullptr, nullptr, &ach);
         if (dur <= 0) { g_notice = TR(S_MSG_NO_DUR); return; }
     }
-    K.path = path; K.loaded = true; K.isVideo = isV; K.dur = dur; K.pos = 0;
-    K.clips.clear(); K.selClip = -1; K.hasPend = false; K.hasCrop = false;
+    K.path = path; K.loaded = true; K.isVideo = isV; K.hasAudio = (ach != 0); K.dur = dur; K.pos = 0;
+    K.clips.clear(); K.selClip = -1; K.hasPend = false; K.hasCrop = false; K.pendingSeekLoad = false;
     extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
     g_status = TR(S_READY_CUT);
 }
@@ -510,6 +763,7 @@ static void start_compress() {
 }
 
 static void start_export_clips() {
+    P.stop();
     if (!g_has_ffmpeg) { g_notice = TR(S_NO_FFMPEG_MSG); return; }
     if (!K.loaded) { g_notice = TR(S_MSG_OPEN_FIRST); return; }
     if (K.isVideo && K.hasPend && K.dur > K.pendStart + 0.1 && (int)K.clips.size() < MAX_CLIPS) {
@@ -1004,10 +1258,13 @@ static void render_ui() {
     join_worker_if_done();
     bool busy = g_busy.load();
 
-    /* Debounced seek preview in Tab 1 */
-    if (g_tab == 1 && K.pendingSeekLoad && !busy && glfwGetTime() - K.seekChangedAt > 0.12) {
-        K.pendingSeekLoad = false;
-        extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
+    /* Live video playback & debounced seek preview in Tab 1 */
+    if (g_tab == 1) {
+        P.poll_frame(K.tex, K.pos);
+        if (K.pendingSeekLoad && !P.playing.load() && !busy && glfwGetTime() - K.seekChangedAt > 0.12) {
+            K.pendingSeekLoad = false;
+            extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
+        }
     }
 
     ImGuiViewport *vp = ImGui::GetMainViewport();
@@ -1080,6 +1337,7 @@ static void render_ui() {
             ImGui::PushStyleColor(ImGuiCol_Text,          act ? ImVec4(0.95f, 0.96f, 0.98f, 1.0f) : ImVec4(0.58f, 0.62f, 0.68f, 1.0f));
             ImVec2 b0 = ImGui::GetCursorScreenPos();
             if (ImGui::Button(tabNames[t], ImVec2(142, 32))) {
+                if (g_tab != t) P.stop();
                 g_tab = t;
                 if (!busy) {
                     if (g_tab == 0) g_status = TR(g_has_ffmpeg ? S_READY_COMP : S_NO_FFMPEG_WARN);
@@ -1215,6 +1473,7 @@ static void render_ui() {
         ImGui::BeginGroup();
         ImGui::BeginDisabled(busy);
         if (ImGui::Button(TR(S_BTN_OPEN_MEDIA))) {
+            P.stop();
             std::string f = plat_open_single(g_win);
             if (!f.empty()) open_cutter_file(f);
         }
@@ -1237,6 +1496,7 @@ static void render_ui() {
         float posF = (float)K.pos;
         ImGui::SetNextItemWidth(leftW);
         if (ImGui::SliderFloat("##Scrub", &posF, 0.0f, (float)(K.dur > 0 ? K.dur : 1.0), "")) {
+            P.stop();
             K.pos = posF; K.pendingSeekLoad = true; K.seekChangedAt = glfwGetTime();
         }
         ImVec2 tp0 = ImGui::GetCursorScreenPos();
@@ -1263,9 +1523,13 @@ static void render_ui() {
             dl->AddRectFilled({px - 1.5f, tp0.y - 4}, {px + 1.5f, tp1.y + 4}, IM_COL32(250, 252, 255, 255));
 
             if (!busy && ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                bool wasPlay = P.playing.load();
+                P.stop();
                 float frac = std::clamp((ImGui::GetIO().MousePos.x - tp0.x) / leftW, 0.0f, 1.0f);
                 K.pos = frac * K.dur;
-                extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
+                K.pendingSeekLoad = false;
+                if (wasPlay) P.start(K.path, K.pos, K.dur, K.tex.w, K.tex.h, K.hasAudio);
+                else extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
             }
         }
 
@@ -1286,6 +1550,23 @@ static void render_ui() {
             else ImGui::Dummy(ImVec2(0, 16));
         }
 
+        auto do_toggle_play = [&]() {
+            if (!K.loaded || !K.isVideo) return;
+            if (P.playing.load()) {
+                P.stop();
+            } else {
+                K.pendingSeekLoad = false;
+                P.start(K.path, K.pos, K.dur, K.tex.w, K.tex.h, K.hasAudio);
+            }
+        };
+        auto do_step_seek = [&](double delta) {
+            bool wasPlay = P.playing.load();
+            P.stop();
+            K.pos = std::clamp(K.pos + delta, 0.0, K.dur);
+            K.pendingSeekLoad = false;
+            if (wasPlay) P.start(K.path, K.pos, K.dur, K.tex.w, K.tex.h, K.hasAudio);
+            else extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
+        };
         auto do_mark_start = [&]() { K.pendStart = K.pos; K.hasPend = true; };
         auto do_mark_end = [&]() {
             if ((int)K.clips.size() >= MAX_CLIPS) { g_notice = TR(S_MSG_MAX_CLIPS); return; }
@@ -1295,20 +1576,40 @@ static void render_ui() {
             K.selClip = (int)K.clips.size() - 1;
             K.hasPend = false;
         };
-        if (ImGui::Button(TR(S_BTN_MARK_START), ImVec2(118, 30))) do_mark_start();
+        {
+            bool isPlay = P.playing.load();
+            std::string playLbl = std::string(TR(isPlay ? S_BTN_PAUSE : S_BTN_PLAY)) + "##playbtn";
+            if (isPlay) {
+                if (ImGui::Button(playLbl.c_str(), ImVec2(86, 30))) do_toggle_play();
+            } else {
+                if (primary_button(playLbl.c_str(), ImVec2(86, 30))) do_toggle_play();
+            }
+        }
         ImGui::SameLine();
-        if (ImGui::Button(TR(S_BTN_MARK_END), ImVec2(138, 30))) do_mark_end();
+        {
+            bool isMuted = P.muted.load();
+            std::string muteLbl = std::string(TR(isMuted ? S_BTN_UNMUTE : S_BTN_MUTE)) + "##mutebtn";
+            ImGui::BeginDisabled(!K.hasAudio);
+            if (ImGui::Button(muteLbl.c_str(), ImVec2(68, 30))) P.muted.store(!isMuted);
+            ImGui::EndDisabled();
+        }
         ImGui::SameLine();
-        if (ImGui::Button("-1s", ImVec2(52, 30))) { K.pos = std::max(0.0, K.pos - 1.0); extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex); }
+        if (ImGui::Button(TR(S_BTN_MARK_START), ImVec2(104, 30))) do_mark_start();
         ImGui::SameLine();
-        if (ImGui::Button("+1s", ImVec2(52, 30))) { K.pos = std::min(K.dur, K.pos + 1.0); extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex); }
+        if (ImGui::Button(TR(S_BTN_MARK_END), ImVec2(124, 30))) do_mark_end();
+        ImGui::SameLine();
+        if (ImGui::Button("-1s", ImVec2(42, 30))) do_step_seek(-1.0);
+        ImGui::SameLine();
+        if (ImGui::Button("+1s", ImVec2(42, 30))) do_step_seek(1.0);
 
         /* Keyboard shortcuts when not typing */
-        if (K.loaded && K.isVideo && !busy && !ImGui::GetIO().WantTextInput) {
+        if (K.loaded && K.isVideo && !busy && !ImGui::GetIO().WantTextInput &&
+            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Space)) do_toggle_play();
             if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) do_mark_start();
             if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) do_mark_end();
-            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) { K.pos = std::max(0.0, K.pos - 1.0); extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex); }
-            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) { K.pos = std::min(K.dur, K.pos + 1.0); extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex); }
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) do_step_seek(-1.0);
+            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) do_step_seek(1.0);
         }
         ImGui::EndDisabled();
         ImGui::EndGroup();
@@ -1330,8 +1631,10 @@ static void render_ui() {
                     i + 1, fmt_time(K.clips[i].start).c_str(), fmt_time(K.clips[i].end).c_str(),
                     fmt_time(K.clips[i].end - K.clips[i].start).c_str(), i);
                 if (ImGui::Selectable(lbl.c_str(), K.selClip == i) && !busy) {
+                    P.stop();
                     K.selClip = i;
                     K.pos = K.clips[i].start;
+                    K.pendingSeekLoad = false;
                     extract_preview_bmp(K.path, K.isVideo, K.pos, 960, 540, K.tex);
                 }
             }
@@ -1622,8 +1925,9 @@ int main(int argc, char **argv) {
 
     int frameCount = 0;
     while (!glfwWindowShouldClose(g_win)) {
-        if (shotPath.empty()) glfwWaitEventsTimeout(0.05);
-        else glfwPollEvents();
+        if (!shotPath.empty()) glfwPollEvents();
+        else if (P.playing.load()) glfwWaitEventsTimeout(0.008);
+        else glfwWaitEventsTimeout(0.05);
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
@@ -1659,6 +1963,7 @@ int main(int argc, char **argv) {
         glfwSwapBuffers(g_win);
     }
 
+    P.stop();
     if (g_busy.load()) plat_kill_active_child();
     if (g_worker.joinable()) g_worker.join();
     K.tex.clear();
